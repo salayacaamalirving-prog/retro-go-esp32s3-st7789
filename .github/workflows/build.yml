@@ -1,5 +1,5 @@
 
-name: Build Retro-Go ESP32-S3
+name: Build Retro-Go ESP32-S3 ST7789
 
 on:
   workflow_dispatch:
@@ -17,35 +17,159 @@ jobs:
       - name: Instalar herramientas
         run: |
           apt-get update
-          apt-get install -y git python3 python3-pip wget unzip
+          apt-get install -y git python3 python3-pip unzip
+          python3 -m pip install gdown
 
-      - name: Descargar Retro-Go desde Google Drive
+      - name: Descargar Retro-Go
         run: |
-          pip3 install gdown
-          gdown "https://drive.google.com/uc?id=125UyWCwX8PnocpEOoKBeQCMj9FHfajpP" -O retro-go.zip
+          gdown --fuzzy "https://drive.google.com/file/d/125UyWCwX8PnocpEOoKBeQCMj9FHfajpP/view?usp=sharing" -O retro-go.zip
           unzip retro-go.zip -d retro-go
 
       - name: Localizar proyecto
         run: |
-          find retro-go -name rg_tool.py
-          echo "PROJECT_DIR=$(dirname "$(find retro-go -name rg_tool.py | head -n 1)")" >> "$GITHUB_ENV"
+          TOOL=$(find retro-go -name rg_tool.py -type f | head -n 1)
+          if [ -z "$TOOL" ]; then
+            echo "ERROR: No se encontró rg_tool.py"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$TOOL")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Proyecto encontrado: $PROJECT_DIR"
+
+      - name: Configurar pines de ESP32-S3
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          CONFIG="components/retro-go/targets/esp32-s3-devkit/config.h"
+
+          if [ ! -f "$CONFIG" ]; then
+            echo "ERROR: El ZIP no contiene el target esp32-s3-devkit."
+            exit 1
+          fi
+
+          python3 - "$CONFIG" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          data = path.read_text()
+
+          pins = {
+              "RG_GPIO_LCD_MISO": "GPIO_NUM_NC",
+              "RG_GPIO_LCD_MOSI": "GPIO_NUM_17",
+              "RG_GPIO_LCD_CLK": "GPIO_NUM_18",
+              "RG_GPIO_LCD_CS": "GPIO_NUM_7",
+              "RG_GPIO_LCD_DC": "GPIO_NUM_15",
+              "RG_GPIO_LCD_BCKL": "GPIO_NUM_6",
+              "RG_GPIO_LCD_RST": "GPIO_NUM_16",
+              "RG_GPIO_SDSPI_MISO": "GPIO_NUM_41",
+              "RG_GPIO_SDSPI_MOSI": "GPIO_NUM_42",
+              "RG_GPIO_SDSPI_CLK": "GPIO_NUM_2",
+              "RG_GPIO_SDSPI_CS": "GPIO_NUM_1",
+              "RG_GPIO_SND_I2S_BCK": "9",
+              "RG_GPIO_SND_I2S_WS": "10",
+              "RG_GPIO_SND_I2S_DATA": "8",
+          }
+
+          for name, value in pins.items():
+              pattern = rf"(^\s*#define\s+{name}\s+).*$"
+              data, count = re.subn(
+                  pattern,
+                  lambda m: m.group(1) + value,
+                  data,
+                  count=1,
+                  flags=re.MULTILINE
+              )
+              if count != 1:
+                  raise SystemExit(f"ERROR: No se pudo configurar {name}")
+
+          buttons = [
+              ("RG_KEY_UP", 11),
+              ("RG_KEY_DOWN", 12),
+              ("RG_KEY_LEFT", 13),
+              ("RG_KEY_RIGHT", 14),
+              ("RG_KEY_A", 21),
+              ("RG_KEY_B", 47),
+              ("RG_KEY_START", 39),
+              ("RG_KEY_SELECT", 40),
+              ("RG_KEY_MENU", 5),
+              ("RG_KEY_OPTION", 4),
+          ]
+
+          gamepad = "#define RG_GAMEPAD_GPIO_MAP {\\\n"
+          for key, pin in buttons:
+              gamepad += f"    {{{key}, .num = GPIO_NUM_{pin}, .pullup = 1, .level = 0}},\\\n"
+          gamepad += "}"
+
+          data, count = re.subn(
+              r"#define\s+RG_GAMEPAD_GPIO_MAP\s*\{.*?^\s*\}",
+              gamepad,
+              data,
+              count=1,
+              flags=re.MULTILINE | re.DOTALL
+          )
+
+          if count != 1:
+              raise SystemExit("ERROR: No se encontró RG_GAMEPAD_GPIO_MAP")
+
+          data, count = re.subn(
+              r"#define\s+RG_GAMEPAD_ADC_MAP\s*\{.*?^\s*\}",
+              "#define RG_GAMEPAD_ADC_MAP {}",
+              data,
+              count=1,
+              flags=re.MULTILINE | re.DOTALL
+          )
+
+          if count != 1:
+              raise SystemExit("ERROR: No se encontró RG_GAMEPAD_ADC_MAP")
+
+          path.write_text(data)
+          print("Configuración de pines aplicada:")
+          print(path)
+          PY
+
+          echo "Configuración final:"
+          grep -E 'RG_GPIO_LCD_|RG_GPIO_SDSPI_|RG_GPIO_SND_I2S_' "$CONFIG"
 
       - name: Configurar ESP-IDF
+        shell: bash
         run: |
           . /opt/esp/idf/export.sh
+          idf.py --version
 
       - name: Compilar imagen IMG
         shell: bash
         run: |
+          set -e
           . /opt/esp/idf/export.sh
           cd "$PROJECT_DIR"
-          python3 rg_tool.py --target=esp32-s3-devkit build-img
 
-      - name: Publicar archivo IMG
+          python3 rg_tool.py --help
+
+          python3 rg_tool.py \
+            --target=esp32-s3-devkit \
+            build-img launcher
+
+          IMG=$(find . -type f -name '*.img' | head -n 1)
+
+          if [ -z "$IMG" ]; then
+            echo "ERROR: La compilación terminó sin generar ningún IMG."
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp "$IMG" "$GITHUB_WORKSPACE/output/retro-go-esp32s3-st7789.img"
+
+          echo "IMG generado:"
+          ls -lh "$GITHUB_WORKSPACE/output/retro-go-esp32s3-st7789.img"
+
+      - name: Publicar firmware IMG
         uses: actions/upload-artifact@v4
         with:
-          name: retro-go-esp32s3
-          path: |
-            retro-go/**/*.img
-            retro-go/*.img
+          name: retro-go-esp32s3-st7789
+          path: output/retro-go-esp32s3-st7789.img
           if-no-files-found: error
