@@ -10,24 +10,44 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     container:
       image: espressif/idf:release-v4.4
 
     steps:
       - name: Instalar herramientas
+        shell: bash
         run: |
+          set -e
           apt-get update
           apt-get install -y git python3 python3-pip unzip
+          python3 -m pip install --upgrade pip
           python3 -m pip install gdown
 
-      - name: Descargar Retro-Go
+      - name: Descargar Retro-Go desde Google Drive
+        shell: bash
         run: |
-          gdown --fuzzy "https://drive.google.com/file/d/1fXMg9r4awHFJVlsUgJCcfx09RoELraie/view?usp=sharing" -O retro-go.zipg" -O retro-go.zip
-          unzip retro-go.zip -d retro-go
+          set -euo pipefail
+
+          gdown "https://drive.google.com/uc?id=1fXMg9r4awHFJVlsUgJCcfx09RoELraie" \
+            -O retro-go.zip
+
+          if [ ! -s retro-go.zip ]; then
+            echo "ERROR: No se descargó el ZIP."
+            exit 1
+          fi
+
+          unzip -t retro-go.zip
+          mkdir -p retro-go
+          unzip -q retro-go.zip -d retro-go
 
       - name: Localizar proyecto
+        shell: bash
         run: |
+          set -e
+
           TOOL=$(find retro-go -name rg_tool.py -type f | head -n 1)
+
           if [ -z "$TOOL" ]; then
             echo "ERROR: No se encontró rg_tool.py"
             exit 1
@@ -35,18 +55,20 @@ jobs:
 
           PROJECT_DIR="$(dirname "$TOOL")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
           echo "Proyecto encontrado: $PROJECT_DIR"
 
-      - name: Configurar pines de ESP32-S3
+      - name: Configurar pines ESP32-S3
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           cd "$PROJECT_DIR"
 
           CONFIG="components/retro-go/targets/esp32-s3-devkit/config.h"
 
           if [ ! -f "$CONFIG" ]; then
-            echo "ERROR: El ZIP no contiene el target esp32-s3-devkit."
+            echo "ERROR: No se encontró $CONFIG"
+            find . -path '*esp32-s3-devkit*config.h'
             exit 1
           fi
 
@@ -102,12 +124,15 @@ jobs:
 
           gamepad = "#define RG_GAMEPAD_GPIO_MAP {\\\n"
           for key, pin in buttons:
-              gamepad += f"    {{{key}, .num = GPIO_NUM_{pin}, .pullup = 1, .level = 0}},\\\n"
+              gamepad += (
+                  f"    {{{key}, .num = GPIO_NUM_{pin}, "
+                  ".pullup = 1, .level = 0}},\\\n"
+              )
           gamepad += "}"
 
           data, count = re.subn(
               r"#define\s+RG_GAMEPAD_GPIO_MAP\s*\{.*?^\s*\}",
-              gamepad,
+              lambda m: gamepad,
               data,
               count=1,
               flags=re.MULTILINE | re.DOTALL
@@ -128,27 +153,26 @@ jobs:
               raise SystemExit("ERROR: No se encontró RG_GAMEPAD_ADC_MAP")
 
           path.write_text(data)
-          print("Configuración de pines aplicada:")
-          print(path)
+          print("Pines configurados correctamente.")
           PY
 
-          echo "Configuración final:"
+          echo "Configuración de pantalla, SD e I2S:"
           grep -E 'RG_GPIO_LCD_|RG_GPIO_SDSPI_|RG_GPIO_SND_I2S_' "$CONFIG"
 
       - name: Configurar ESP-IDF
         shell: bash
         run: |
+          set -e
           . /opt/esp/idf/export.sh
           idf.py --version
 
       - name: Compilar imagen IMG
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           . /opt/esp/idf/export.sh
           cd "$PROJECT_DIR"
-
-          python3 rg_tool.py --help
 
           python3 rg_tool.py \
             --target=esp32-s3-devkit \
@@ -157,14 +181,15 @@ jobs:
           IMG=$(find . -type f -name '*.img' | head -n 1)
 
           if [ -z "$IMG" ]; then
-            echo "ERROR: La compilación terminó sin generar ningún IMG."
+            echo "ERROR: No se generó ningún archivo IMG."
             exit 1
           fi
 
           mkdir -p "$GITHUB_WORKSPACE/output"
-          cp "$IMG" "$GITHUB_WORKSPACE/output/retro-go-esp32s3-st7789.img"
 
-          echo "IMG generado:"
+          cp "$IMG" \
+            "$GITHUB_WORKSPACE/output/retro-go-esp32s3-st7789.img"
+
           ls -lh "$GITHUB_WORKSPACE/output/retro-go-esp32s3-st7789.img"
 
       - name: Publicar firmware IMG
@@ -173,3 +198,4 @@ jobs:
           name: retro-go-esp32s3-st7789
           path: output/retro-go-esp32s3-st7789.img
           if-no-files-found: error
+          retention-days: 30
