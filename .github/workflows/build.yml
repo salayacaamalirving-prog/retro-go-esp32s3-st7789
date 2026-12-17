@@ -22,7 +22,7 @@ jobs:
 
       - name: Descargar Retro-Go
         run: |
-          gdown --fuzzy "https://drive.google.com/file/d/125UyWCwX8PnocpEOoKBeQCMj9FHfajpP/view?usp=sharing" -O retro-go.zip
+          gdown --fuzzy "https://drive.google.com/file/d/1fXMg9r4awHFJVlsUgJCcfx09RoELraie/view?usp=sharing" -O retro-go.zipg" -O retro-go.zip
           unzip retro-go.zip -d retro-go
 
       - name: Localizar proyecto
